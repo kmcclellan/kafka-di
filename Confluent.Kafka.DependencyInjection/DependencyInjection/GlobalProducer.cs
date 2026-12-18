@@ -315,7 +315,7 @@
 
             try
             {
-                if (KafkaTelemetry.HasProduceListeners)
+                if (activity != null || KafkaTelemetry.HasProduceListeners)
                 {
                     var originalHandler = deliveryHandler;
 
