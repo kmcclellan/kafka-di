@@ -89,16 +89,15 @@
             string topic,
             ref Message<TKey, TValue> message)
         {
-            if (!Source.HasListeners())
-            {
-                return null;
-            }
+            var activity = default(Activity);
 
-            var activity = Source.StartActivity(
-                $"produce {topic}",
-                ActivityKind.Producer,
-                parentContext: Activity.Current?.Context ?? default,
-                GetTags("produce", "send", topic, clientId: clientId));
+            if (Source.HasListeners())
+            {
+                activity = Source.StartActivity(
+                    ActivityKind.Producer,
+                    tags: GetTags("produce", "send", topic, clientId: clientId),
+                    name: $"produce {topic}");
+            }
 
             if (Activity.Current != null)
             {
@@ -134,7 +133,7 @@
 
         public static void EndProduce<TKey, TValue>(Activity? activity, DeliveryResult<TKey, TValue> result)
         {
-            if (activity != null)
+            if (activity is { IsAllDataRequested: true })
             {
                 SetOffset(activity, result.Partition, result.Offset);
             }
@@ -147,7 +146,7 @@
 
         public static void EndProduce<TKey, TValue>(Activity? activity, DeliveryReport<TKey, TValue> report)
         {
-            if (activity != null)
+            if (activity is { IsAllDataRequested: true })
             {
                 SetOffset(activity, report.Partition, report.Offset);
 
@@ -173,7 +172,7 @@
 
             var kafkaError = exception is KafkaException kafkaException ? kafkaException.Error : null;
 
-            if (activity != null)
+            if (activity is { IsAllDataRequested: true })
             {
                 if (result != null)
                 {
@@ -226,12 +225,12 @@
             ConsumeResult<TKey, TValue> result,
             bool linkProduce)
         {
-            if (result.IsPartitionEOF || !Source.HasListeners())
+            if (result.IsPartitionEOF)
             {
                 return null;
             }
 
-            var parentContext = Activity.Current?.Context ?? default;
+            var parentContext = default(ActivityContext);
             var links = default(IEnumerable<ActivityLink>);
             var baggage = default(IEnumerable<KeyValuePair<string, string?>>);
 
@@ -260,20 +259,38 @@
                 baggage = propagator.ExtractBaggage(result.Message.Headers, ExtractHeader);
             }
 
-            var tags = GetTags(
-                "process",
-                "process",
-                result.Topic,
-                result.Partition,
-                result.Offset,
-                clientId);
+            Activity? activity;
 
-            var activity = Source.StartActivity(
-                $"process {result.Topic}",
-                ActivityKind.Consumer,
-                parentContext,
-                tags,
-                links);
+            if (Source.HasListeners())
+            {
+                var tags = GetTags(
+                    "process",
+                    "process",
+                    result.Topic,
+                    result.Partition,
+                    result.Offset,
+                    clientId);
+
+                activity = Source.StartActivity(
+                    $"process {result.Topic}",
+                    ActivityKind.Consumer,
+                    parentContext,
+                    tags,
+                    links);
+            }
+            else
+            {
+                // Create a span for logging when no listener is configured.
+                activity = new("process") { IsAllDataRequested = false };
+
+                if (parentContext != default)
+                {
+                    activity.TraceStateString = parentContext.TraceState;
+                    activity.SetParentId(parentContext.TraceId, parentContext.SpanId, parentContext.TraceFlags);
+                }
+
+                activity.Start();
+            }
 
             if (activity != null && baggage != null)
             {
@@ -297,7 +314,7 @@
                 return;
             }
 
-            if (activity != null && exception != null)
+            if (activity is { IsAllDataRequested: true } && exception != null)
             {
                 SetError(activity, exception);
             }
